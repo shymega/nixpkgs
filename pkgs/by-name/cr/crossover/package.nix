@@ -234,6 +234,10 @@ let
   # real buildInputs, so their dirs have to be stated explicitly here for
   # win32 bottles.
   gstPluginDirs32 = map (p: "${lib.getLib p}/lib/gstreamer-1.0") (gstPlugins pkgsi686Linux);
+  gstPluginPath32 = lib.concatStringsSep ":" gstPluginDirs32;
+  gstPluginPath64 = lib.concatStringsSep ":" (
+    map (p: "${lib.getLib p}/lib/gstreamer-1.0") ([ pkgs.gst_all_1.gstreamer ] ++ gstPlugins pkgs)
+  );
 
   linux = stdenv.mkDerivation {
     inherit
@@ -276,7 +280,30 @@ let
       "${pkgsi686Linux.libpulseaudio}/lib/pulseaudio"
     ]
     ++ map (p: "${lib.getLib p}/lib") (runtimeLibs ++ runtimeLibs32)
-    ++ map (p: "${p}/lib") (compatLibs64 ++ compatLibs32);
+    ++ map (p: "${p}/lib") (compatLibs64 ++ compatLibs32)
+    # cxdiag (CrossOver's pre-install dependency probe) only inspects the
+    # RUNPATH of the binary, not /usr/lib as on a traditional distribution,
+    # so the libraries it probes for have to be on the RUNPATH for both the
+    # 64-bit and 32-bit bottles.
+    ++ map (p: "${lib.getLib p}/lib") [
+      pkgs.libglvnd
+      pkgs.krb5
+      pkgs.nssmdns
+      pkgs.wayland
+    ]
+    ++ [ "${lib.getLib pkgs.gst_all_1.gstreamer}/lib" ]
+    ++ map (p: "${lib.getLib p}/lib") [
+      pkgsi686Linux.libglvnd
+      pkgsi686Linux.krb5
+      pkgsi686Linux.nssmdns
+      pkgsi686Linux.wayland
+    ]
+    ++ [
+      "${lib.getLib pkgsi686Linux.gst_all_1.gstreamer}/lib"
+      "${stdenv.cc.cc.lib}/lib"
+      "${pkgsi686Linux.stdenv.cc.cc.lib}/lib"
+      "${pkgsi686Linux.addDriverRunpath.driverLink}/lib"
+    ];
 
     autoPatchelfIgnoreMissingDeps = [
       "libcapi20.so.3"
@@ -361,6 +388,25 @@ let
         }
         autoPatchelf -- "$out"
       )
+
+      # The generic wrapper puts both the 64-bit and 32-bit GStreamer plugin
+      # directories on every binary (the 32-bit ones are for win32 bottles).
+      # cxdiag and cxdiag64 only load their own bitness, so give each the
+      # matching path and avoid GStreamer's wrong-ELF warnings.
+      for prog in cxdiag cxdiag64; do
+        if [ "$prog" = cxdiag ]; then
+          gst_plugins="${gstPluginPath32}"
+        else
+          gst_plugins="${gstPluginPath64}"
+        fi
+        mv "$out/bin/.$prog-wrapped" "$out/bin/.$prog-wrapped-real"
+        substitute ${./cxdiag-launcher.sh} "$out/bin/.$prog-wrapped" \
+          --replace-fail '@shell@' "${stdenv.shell}" \
+          --replace-fail '@out@' "$out" \
+          --replace-fail '@prog@' "$prog" \
+          --replace-fail '@gstPlugins@' "$gst_plugins"
+        chmod +x "$out/bin/.$prog-wrapped"
+      done
     '';
 
     passthru = {
