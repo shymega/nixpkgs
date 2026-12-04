@@ -380,6 +380,13 @@ let
     # autoPatchelfLibs (filled from buildInputs) isn't writable here, so the
     # 32-bit dirs go through addAutoPatchelfSearchPath instead; a subshell
     # keeps NIX_BINTOOLS from leaking into the 64-bit pass above.
+    #
+    # CrossOver treats its install prefix as writable: it stores its
+    # licence, configuration and bottles below it. The store is read-only,
+    # so redirect that root to a per-user directory (its equivalent of
+    # Wine's WINEPREFIX) before starting the program. The launchers also
+    # arrange for the bundled Python tree and the openssl CLI (used to
+    # verify the licence signature) to be found.
     postFixup = ''
       (
         export NIX_BINTOOLS=${pkgsi686Linux.stdenv.cc.bintools}
@@ -388,6 +395,23 @@ let
         }
         autoPatchelf -- "$out"
       )
+
+      for prog in crossover cxregister wine; do
+        mv "$out/bin/$prog" "$out/bin/.$prog-unwrapped"
+        substitute ${./crossover-launcher.sh} "$out/bin/$prog" \
+          --replace-fail '@shell@' "${stdenv.shell}" \
+          --replace-fail '@out@' "$out" \
+          --replace-fail '@openssl@' "${lib.getBin openssl}" \
+          --replace-fail '@prog@' "$prog"
+        chmod +x "$out/bin/$prog"
+      done
+
+      # The Perl wine wrapper derives CX_ROOT from its own (store) path and
+      # would make winewrapper.exe look for the licence in the read-only
+      # store. Make it use the writable root like the Python wrappers do.
+      substituteInPlace "$out/bin/.wine-wrapped" --replace-fail \
+        '    my ($fallback)=@_;' \
+        '    my ($fallback)=@_; if (defined $ENV{CX_DEVELOP_ROOT}) { $ENV{CX_ROOT} = $ENV{CX_DEVELOP_ROOT}; return $ENV{CX_ROOT}; }'
 
       # The generic wrapper puts both the 64-bit and 32-bit GStreamer plugin
       # directories on every binary (the 32-bit ones are for win32 bottles).
